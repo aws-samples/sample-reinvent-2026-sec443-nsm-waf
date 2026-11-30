@@ -74,13 +74,13 @@ regions = [  # TODO: your regions
 prod_accounts = Accounts(
     name="Customer-Prod",  # TODO: your scope name (NSM scopes <name>-Regional / -CloudFront)
     organizational_units=[
-        "ou-1fhq-3ygcay61",  # TODO: your prod OU IDs
+        "ou-1111-11111111",  # TODO: your prod OU IDs
     ],
 )
 dev_accounts = Accounts(
     name="Customer-Dev",  # TODO: your scope name
     organizational_units=[
-        "ou-1fhq-1f6zm13x",  # TODO: your dev OU IDs
+        "ou-2222-22222222",  # TODO: your dev OU IDs
         "ou-1fhq-j7eo9wfr",  # TODO: your dev OU IDs
     ],
 )
@@ -343,7 +343,7 @@ waf_bp.AppException(
     order=0,  # permanent slot: priorities 200 + 4 * order
     prefix="Customer-App-Orders",
     scope={
-        "accountFilter": {"include": {"organizationalUnits": ["ou-1fhq-3ygcay61"]}},
+        "accountFilter": {"include": {"organizationalUnits": ["ou-1111-11111111"]}},
         "resourceScopes": {
             # Internet-facing ALBs tagged application=orders.
             "AWS::ElasticLoadBalancingV2::LoadBalancer::application": {
@@ -398,7 +398,7 @@ waf_bp.AppException(
     order=1,  # permanent slot: priorities 200 + 4 * order
     prefix="Customer-App-Reporting",
     scope={
-        "accountFilter": {"include": {"organizationalUnits": ["ou-1fhq-3ygcay61"]}},
+        "accountFilter": {"include": {"organizationalUnits": ["ou-1111-11111111"]}},
         "resourceScopes": {
             # Internet-facing ALBs and API Gateway stages tagged
             # application=reporting.
@@ -467,7 +467,7 @@ waf_bp.AppException(
     order=2,  # permanent slot: priorities 200 + 4 * order
     prefix="Customer-App-Storefront",
     scope={
-        "accountFilter": {"include": {"organizationalUnits": ["ou-1fhq-3ygcay61"]}},
+        "accountFilter": {"include": {"organizationalUnits": ["ou-1111-11111111"]}},
         "resourceScopes": {
             "AWS::CloudFront::Distribution": {
                 "include": {
