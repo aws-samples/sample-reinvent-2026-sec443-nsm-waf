@@ -1,0 +1,535 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  SEC443 classroom template. VPC (2 public + 2 private subnets) and four
+  Application Load Balancers that return a static 200. Two public ALBs have a
+  WAF web ACL (one blank, one with app-specific rules), one public ALB has no
+  WAF, and one ALB is internal (private). Each ALB carries different tags.
+  Classroom use only: the public ALBs listen on HTTP/80 with no certificate.
+
+Resources:
+  # ---------------------------------------------------------------------------
+  # Network: VPC, 2 public + 2 private subnets
+  # ---------------------------------------------------------------------------
+  Vpc:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: 10.20.0.0/16
+      EnableDnsSupport: true
+      EnableDnsHostnames: true
+      Tags:
+        - { Key: Name, Value: sec443-vpc }
+
+  InternetGateway:
+    Type: AWS::EC2::InternetGateway
+    Properties:
+      Tags:
+        - { Key: Name, Value: sec443-igw }
+
+  IgwAttachment:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties:
+      VpcId: !Ref Vpc
+      InternetGatewayId: !Ref InternetGateway
+
+  PublicSubnetA:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      AvailabilityZone: !Select [0, !GetAZs ""]
+      CidrBlock: 10.20.0.0/24
+      MapPublicIpOnLaunch: false
+      Tags:
+        - { Key: Name, Value: sec443-public-a }
+
+  PublicSubnetB:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      AvailabilityZone: !Select [1, !GetAZs ""]
+      CidrBlock: 10.20.1.0/24
+      MapPublicIpOnLaunch: false
+      Tags:
+        - { Key: Name, Value: sec443-public-b }
+
+  PrivateSubnetA:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      AvailabilityZone: !Select [0, !GetAZs ""]
+      CidrBlock: 10.20.2.0/24
+      Tags:
+        - { Key: Name, Value: sec443-private-a }
+
+  PrivateSubnetB:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      AvailabilityZone: !Select [1, !GetAZs ""]
+      CidrBlock: 10.20.3.0/24
+      Tags:
+        - { Key: Name, Value: sec443-private-b }
+
+  PublicRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref Vpc
+      Tags:
+        - { Key: Name, Value: sec443-public-rt }
+
+  PublicDefaultRoute:
+    Type: AWS::EC2::Route
+    DependsOn: IgwAttachment
+    Properties:
+      RouteTableId: !Ref PublicRouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId: !Ref InternetGateway
+
+  PublicSubnetARouteAssoc:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PublicSubnetA
+      RouteTableId: !Ref PublicRouteTable
+
+  PublicSubnetBRouteAssoc:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PublicSubnetB
+      RouteTableId: !Ref PublicRouteTable
+
+  # Private subnets have no internet route (no NAT): the ALBs only return a
+  # fixed response, so nothing needs outbound access.
+  PrivateRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref Vpc
+      Tags:
+        - { Key: Name, Value: sec443-private-rt }
+
+  PrivateSubnetARouteAssoc:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PrivateSubnetA
+      RouteTableId: !Ref PrivateRouteTable
+
+  PrivateSubnetBRouteAssoc:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PrivateSubnetB
+      RouteTableId: !Ref PrivateRouteTable
+
+  # ---------------------------------------------------------------------------
+  # Security groups
+  # ---------------------------------------------------------------------------
+  PublicAlbSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Metadata:
+      checkov:
+        skip:
+          - id: CKV_AWS_260
+            comment: "Intentional: public demo ALBs must accept HTTP from the internet; no data is served (fixed responses only)"
+    Properties:
+      GroupDescription: Public classroom ALBs - HTTP from the internet
+      VpcId: !Ref Vpc
+      SecurityGroupIngress:
+        - Description: Classroom demo HTTP (no certificate in this template)
+          IpProtocol: tcp
+          FromPort: 80
+          ToPort: 80
+          CidrIp: 0.0.0.0/0
+      Tags:
+        - { Key: Name, Value: sec443-public-alb-sg }
+
+  PrivateAlbSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Internal classroom ALB - HTTP from inside the VPC only
+      VpcId: !Ref Vpc
+      SecurityGroupIngress:
+        - Description: HTTP from within the VPC
+          IpProtocol: tcp
+          FromPort: 80
+          ToPort: 80
+          CidrIp: 10.20.0.0/16
+      Tags:
+        - { Key: Name, Value: sec443-private-alb-sg }
+
+  # ---------------------------------------------------------------------------
+  # ALB 1: public, WAF web ACL attached, BLANK (no rules)
+  # ---------------------------------------------------------------------------
+  ALB1:
+    Type: AWS::ElasticLoadBalancingV2::LoadBalancer
+    Metadata:
+      checkov:
+        skip:
+          - id: CKV_AWS_131
+            comment: "Demo ALB returns static fixed responses only; no backend or data to protect"
+          - id: CKV_AWS_91
+            comment: "Demo ALB; access logs not needed for a short-lived classroom test app with no data"
+    Properties:
+      Name: sec443-alb1
+      Type: application
+      Scheme: internet-facing
+      SecurityGroups: [!Ref PublicAlbSecurityGroup]
+      Subnets: [!Ref PublicSubnetA, !Ref PublicSubnetB]
+      Tags:
+        - { Key: app-owner, Value: app1 }
+        - { Key: linux-os, Value: "true" }
+        - { Key: php-app, Value: "true" }
+        - { Key: cost-center, Value: cc-1001 }
+
+  ALB1Listener:
+    Type: AWS::ElasticLoadBalancingV2::Listener
+    Metadata:
+      checkov:
+        skip:
+          - id: CKV_AWS_2
+            comment: "Demo listener is HTTP-only on purpose: no certificate/domain in this classroom template; fixed response, no data"
+          - id: CKV_AWS_103
+            comment: "No TLS listener in this demo, so no TLS policy applies"
+    Properties:
+      LoadBalancerArn: !Ref ALB1
+      Port: 80
+      Protocol: HTTP
+      DefaultActions:
+        - Type: fixed-response
+          FixedResponseConfig:
+            StatusCode: "200"
+            ContentType: text/plain
+            MessageBody: "OK - storefront (blank WAF)"
+
+  # ---------------------------------------------------------------------------
+  # ALB 2: public, WAF web ACL attached, app-specific rules
+  # ---------------------------------------------------------------------------
+  ALB2:
+    Type: AWS::ElasticLoadBalancingV2::LoadBalancer
+    Metadata:
+      checkov:
+        skip:
+          - id: CKV_AWS_131
+            comment: "Demo ALB returns static fixed responses only; no backend or data to protect"
+          - id: CKV_AWS_91
+            comment: "Demo ALB; access logs not needed for a short-lived classroom test app with no data"
+    Properties:
+      Name: sec443-alb2
+      Type: application
+      Scheme: internet-facing
+      SecurityGroups: [!Ref PublicAlbSecurityGroup]
+      Subnets: [!Ref PublicSubnetA, !Ref PublicSubnetB]
+      Tags:
+        - { Key: app-owner, Value: app2 }
+        - { Key: linux-os, Value: "true" }
+        - { Key: cost-center, Value: cc-1001 }
+
+  ALB2Listener:
+    Type: AWS::ElasticLoadBalancingV2::Listener
+    Metadata:
+      checkov:
+        skip:
+          - id: CKV_AWS_2
+            comment: "Demo listener is HTTP-only on purpose: no certificate/domain in this classroom template; fixed response, no data"
+          - id: CKV_AWS_103
+            comment: "No TLS listener in this demo, so no TLS policy applies"
+    Properties:
+      LoadBalancerArn: !Ref ALB2
+      Port: 80
+      Protocol: HTTP
+      DefaultActions:
+        - Type: fixed-response
+          FixedResponseConfig:
+            StatusCode: "200"
+            ContentType: text/plain
+            MessageBody: "OK - orders-api (app-specific WAF rules)"
+
+  # ---------------------------------------------------------------------------
+  # ALB 3: public, NO WAF
+  # ---------------------------------------------------------------------------
+  ALB3:
+    Type: AWS::ElasticLoadBalancingV2::LoadBalancer
+    Metadata:
+      checkov:
+        skip:
+          - id: CKV_AWS_131
+            comment: "Demo ALB returns static fixed responses only; no backend or data to protect"
+          - id: CKV_AWS_91
+            comment: "Demo ALB; access logs not needed for a short-lived classroom test app with no data"
+    Properties:
+      Name: sec443-alb3
+      Type: application
+      Scheme: internet-facing
+      SecurityGroups: [!Ref PublicAlbSecurityGroup]
+      Subnets: [!Ref PublicSubnetA, !Ref PublicSubnetB]
+      Tags:
+        - { Key: app-owner, Value: app3 }
+        - { Key: linux-os, Value: "true" }
+        - { Key: cost-center, Value: cc-1001 }
+
+  ALB3Listener:
+    Type: AWS::ElasticLoadBalancingV2::Listener
+    Metadata:
+      checkov:
+        skip:
+          - id: CKV_AWS_2
+            comment: "Demo listener is HTTP-only on purpose: no certificate/domain in this classroom template; fixed response, no data"
+          - id: CKV_AWS_103
+            comment: "No TLS listener in this demo, so no TLS policy applies"
+    Properties:
+      LoadBalancerArn: !Ref ALB3
+      Port: 80
+      Protocol: HTTP
+      DefaultActions:
+        - Type: fixed-response
+          FixedResponseConfig:
+            StatusCode: "200"
+            ContentType: text/plain
+            MessageBody: "OK - marketing-site (no WAF)"
+
+  # ---------------------------------------------------------------------------
+  # ALB 4: PRIVATE (internal), in the private subnets, no WAF
+  # ---------------------------------------------------------------------------
+  ALB4:
+    Type: AWS::ElasticLoadBalancingV2::LoadBalancer
+    Metadata:
+      checkov:
+        skip:
+          - id: CKV_AWS_131
+            comment: "Demo ALB returns static fixed responses only; no backend or data to protect"
+          - id: CKV_AWS_91
+            comment: "Demo ALB; access logs not needed for a short-lived classroom test app with no data"
+    Properties:
+      Name: sec443-alb4
+      Type: application
+      Scheme: internal
+      SecurityGroups: [!Ref PrivateAlbSecurityGroup]
+      Subnets: [!Ref PrivateSubnetA, !Ref PrivateSubnetB]
+      Tags:
+        - { Key: app-owner, Value: app4 }
+        - { Key: windows-os, Value: "true" }
+        - { Key: nginx-app, Value: "true" }
+
+  ALB4Listener:
+    Type: AWS::ElasticLoadBalancingV2::Listener
+    Metadata:
+      checkov:
+        skip:
+          - id: CKV_AWS_2
+            comment: "Demo listener is HTTP-only on purpose: no certificate/domain in this classroom template; fixed response, no data"
+          - id: CKV_AWS_103
+            comment: "No TLS listener in this demo, so no TLS policy applies"
+    Properties:
+      LoadBalancerArn: !Ref ALB4
+      Port: 80
+      Protocol: HTTP
+      DefaultActions:
+        - Type: fixed-response
+          FixedResponseConfig:
+            StatusCode: "200"
+            ContentType: text/plain
+            MessageBody: "OK - payroll-internal (private ALB)"
+
+  # ---------------------------------------------------------------------------
+  # WAF web ACL A: BLANK (default allow, no rules)
+  # ---------------------------------------------------------------------------
+  BlankWebAcl:
+    Type: AWS::WAFv2::WebACL
+    Metadata:
+      checkov:
+        skip:
+          - id: CKV_AWS_192
+            comment: "Demo web ACL is intentionally blank/minimal to illustrate NSM WAF management; protects no real workload or data"
+    Properties:
+      Name: sec443-blank-acl
+      Description: Intentionally blank web ACL - allow everything, no rules
+      Scope: REGIONAL
+      DefaultAction:
+        Allow: {}
+      Rules: []
+      VisibilityConfig:
+        SampledRequestsEnabled: true
+        CloudWatchMetricsEnabled: true
+        MetricName: sec443-blank-acl
+      Tags:
+        - { Key: app-name, Value: storefront }
+        - { Key: owner, Value: alex.rivera }
+
+  BlankWebAclAssociation:
+    Type: AWS::WAFv2::WebACLAssociation
+    DependsOn: ALB1Listener
+    Properties:
+      ResourceArn: !Ref ALB1
+      WebACLArn: !GetAtt BlankWebAcl.Arn
+
+  # ---------------------------------------------------------------------------
+  # WAF web ACL B: example application-specific rules (orders-api)
+  # ---------------------------------------------------------------------------
+  AppRulesWebAcl:
+    Type: AWS::WAFv2::WebACL
+    Metadata:
+      checkov:
+        skip:
+          - id: CKV_AWS_192
+            comment: "Demo web ACL is intentionally blank/minimal to illustrate NSM WAF management; protects no real workload or data"
+    Properties:
+      Name: sec443-apprules-acl
+      Description: Example application-specific rules for orders-api
+      Scope: REGIONAL
+      DefaultAction:
+        Allow: {}
+      VisibilityConfig:
+        SampledRequestsEnabled: true
+        CloudWatchMetricsEnabled: true
+        MetricName: sec443-apprules-acl
+      Tags:
+        - { Key: app-name, Value: orders-api }
+        - { Key: owner, Value: priya.nair }
+      Rules:
+        # 1. Rate limit the login endpoint (credential stuffing)
+        - Name: orders-login-rate-limit
+          Priority: 10
+          Action: { Block: {} }
+          Statement:
+            RateBasedStatement:
+              Limit: 100
+              AggregateKeyType: IP
+              EvaluationWindowSec: 300
+              ScopeDownStatement:
+                ByteMatchStatement:
+                  SearchString: /login
+                  FieldToMatch: { UriPath: {} }
+                  PositionalConstraint: STARTS_WITH
+                  TextTransformations: [{ Priority: 0, Type: LOWERCASE }]
+          VisibilityConfig:
+            SampledRequestsEnabled: true
+            CloudWatchMetricsEnabled: true
+            MetricName: orders-login-rate-limit
+
+        # 2. Admin paths require the internal API key header
+        - Name: orders-admin-requires-api-key
+          Priority: 20
+          Action: { Block: {} }
+          Statement:
+            AndStatement:
+              Statements:
+                - ByteMatchStatement:
+                    SearchString: /admin
+                    FieldToMatch: { UriPath: {} }
+                    PositionalConstraint: STARTS_WITH
+                    TextTransformations: [{ Priority: 0, Type: LOWERCASE }]
+                - NotStatement:
+                    Statement:
+                      SizeConstraintStatement:
+                        FieldToMatch:
+                          SingleHeader: { Name: x-orders-api-key }
+                        ComparisonOperator: GT
+                        Size: 0
+                        TextTransformations: [{ Priority: 0, Type: NONE }]
+          VisibilityConfig:
+            SampledRequestsEnabled: true
+            CloudWatchMetricsEnabled: true
+            MetricName: orders-admin-requires-api-key
+
+        # 3. Cap request body size on the order-upload endpoint (8 KB)
+        - Name: orders-upload-body-size-limit
+          Priority: 30
+          Action: { Block: {} }
+          Statement:
+            AndStatement:
+              Statements:
+                - ByteMatchStatement:
+                    SearchString: /orders/upload
+                    FieldToMatch: { UriPath: {} }
+                    PositionalConstraint: STARTS_WITH
+                    TextTransformations: [{ Priority: 0, Type: LOWERCASE }]
+                - SizeConstraintStatement:
+                    FieldToMatch: { Body: { OversizeHandling: CONTINUE } }
+                    ComparisonOperator: GT
+                    Size: 8192
+                    TextTransformations: [{ Priority: 0, Type: NONE }]
+          VisibilityConfig:
+            SampledRequestsEnabled: true
+            CloudWatchMetricsEnabled: true
+            MetricName: orders-upload-body-size-limit
+
+        # 4. Block SQL injection in the orderId query argument
+        - Name: orders-orderid-sqli
+          Priority: 40
+          Action: { Block: {} }
+          Statement:
+            SqliMatchStatement:
+              FieldToMatch:
+                SingleQueryArgument: { Name: orderid }
+              SensitivityLevel: HIGH
+              TextTransformations:
+                - { Priority: 0, Type: URL_DECODE }
+                - { Priority: 1, Type: COMPRESS_WHITE_SPACE }
+          VisibilityConfig:
+            SampledRequestsEnabled: true
+            CloudWatchMetricsEnabled: true
+            MetricName: orders-orderid-sqli
+
+        # 5. Block the retired v1 API path (path traversal / legacy clients)
+        - Name: orders-block-legacy-v1
+          Priority: 50
+          Action: { Block: {} }
+          Statement:
+            ByteMatchStatement:
+              SearchString: /api/v1/
+              FieldToMatch: { UriPath: {} }
+              PositionalConstraint: STARTS_WITH
+              TextTransformations: [{ Priority: 0, Type: LOWERCASE }]
+          VisibilityConfig:
+            SampledRequestsEnabled: true
+            CloudWatchMetricsEnabled: true
+            MetricName: orders-block-legacy-v1
+
+        # 6. Block a known-bad scanner user agent
+        - Name: orders-block-bad-user-agent
+          Priority: 60
+          Action: { Block: {} }
+          Statement:
+            ByteMatchStatement:
+              SearchString: sqlmap
+              FieldToMatch:
+                SingleHeader: { Name: user-agent }
+              PositionalConstraint: CONTAINS
+              TextTransformations: [{ Priority: 0, Type: LOWERCASE }]
+          VisibilityConfig:
+            SampledRequestsEnabled: true
+            CloudWatchMetricsEnabled: true
+            MetricName: orders-block-bad-user-agent
+
+        # 7. Count (do not block) requests from outside the expected countries
+        - Name: orders-count-unexpected-geo
+          Priority: 70
+          Action: { Count: {} }
+          Statement:
+            NotStatement:
+              Statement:
+                GeoMatchStatement:
+                  CountryCodes: [US, CA, GB, DE]
+          VisibilityConfig:
+            SampledRequestsEnabled: true
+            CloudWatchMetricsEnabled: true
+            MetricName: orders-count-unexpected-geo
+
+  AppRulesWebAclAssociation:
+    Type: AWS::WAFv2::WebACLAssociation
+    DependsOn: ALB2Listener
+    Properties:
+      ResourceArn: !Ref ALB2
+      WebACLArn: !GetAtt AppRulesWebAcl.Arn
+
+Outputs:
+  VpcId:
+    Value: !Ref Vpc
+  BlankWafAlbDns:
+    Description: Public ALB with a blank web ACL
+    Value: !GetAtt ALB1.DNSName
+  AppRulesWafAlbDns:
+    Description: Public ALB with app-specific web ACL rules
+    Value: !GetAtt ALB2.DNSName
+  NoWafAlbDns:
+    Description: Public ALB with no web ACL
+    Value: !GetAtt ALB3.DNSName
+  PrivateAlbDns:
+    Description: Internal ALB (reachable only from inside the VPC)
+    Value: !GetAtt ALB4.DNSName
